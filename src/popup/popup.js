@@ -53,10 +53,14 @@ function applyEvent(payload) {
       setRunning(false);
       showInfo("No chat widget detected. Open the chat on the page first, then try again.");
       break;
+    case "WAITING_FOR_INPUT":
+      setStatus("running", `Opening chat… (${payload.attempt}/${payload.max})`);
+      break;
+
     case "NO_INPUT_FOUND":
       setStatus("error", "Chat not responding");
       setRunning(false);
-      showInfo("Found a widget but couldn't type into it. Try opening the chat manually first.");
+      showInfo("Found a widget but couldn't type into it. Open the chat manually on the page, then hit Bypass again.");
       break;
     case "STRATEGIES_EXHAUSTED":
       setStatus("error", "All strategies tried");

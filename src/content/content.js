@@ -12,6 +12,11 @@ let currentMessageIndex = 0;
 let detectedPlatform = null;
 let transferDetected = false;
 let pollInterval = null;
+let inputRetries = 0;
+const MAX_INPUT_RETRIES = 8;
+
+// Are we running inside an iframe?
+const IS_IFRAME = window !== window.top;
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === "ACTIVATE_BYPASS") {
@@ -26,8 +31,34 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sendResponse({ status: "stopped" });
   }
   if (message.type === "FIND_CONTACT") {
-    const result = findContactInfo();
-    sendResponse(result);
+    sendResponse(findContactInfo());
+  }
+  // Top-frame broadcasts ACTIVATE_BYPASS to all iframes too
+  if (message.type === "IFRAME_ACTIVATE") {
+    if (IS_IFRAME) {
+      detectedPlatform = detectGenericChat() || {
+        key: "generic", name: "Chat Widget",
+        chatButtonSelectors: [],
+        inputSelectors: [
+          "textarea", "input[type='text']",
+          "div[contenteditable='true']", "p[contenteditable='true']",
+        ],
+        sendButtonSelectors: [
+          "button[type='submit']", "button[aria-label*='send' i]",
+          "button[title*='send' i]", "button[class*='send' i]",
+          "button[data-testid*='send' i]",
+        ],
+        transferDetectionPhrases: GENERIC_CHAT_SIGNALS.transferPhrases,
+      };
+      if (detectedPlatform) {
+        bypassActive = true;
+        currentStrategyIndex = message.strategyIndex || 0;
+        currentMessageIndex  = message.messageIndex  || 0;
+        transferDetected = false;
+        pollInterval = setInterval(runNextMessage, 4000 + Math.random() * 3000);
+      }
+    }
+    sendResponse({ ok: true });
   }
   return true;
 });
@@ -35,57 +66,39 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // ─── Platform detection ───────────────────────────────────────────────────────
 
 function detectPlatform() {
-  // 1. Try named platforms first
   for (const [key, platform] of Object.entries(PLATFORM_SELECTORS)) {
     for (const selector of platform.chatButtonSelectors) {
-      try {
-        if (document.querySelector(selector)) return { key, ...platform };
-      } catch {}
+      try { if (document.querySelector(selector)) return { key, ...platform }; } catch {}
     }
-    // Check iframes
     for (const iframe of document.querySelectorAll("iframe")) {
-      const src = (iframe.src || "").toLowerCase();
-      const title = (iframe.title || "").toLowerCase();
-      if (src.includes(key) || title.includes(key)) return { key, ...platform };
+      const combined = [(iframe.src||""), (iframe.title||""), (iframe.id||""), (iframe.name||"")].join(" ").toLowerCase();
+      if (combined.includes(key)) return { key, ...platform };
     }
   }
-
-  // 2. Generic fallback — build a synthetic platform descriptor
   return detectGenericChat();
 }
 
 function detectGenericChat() {
-  const signals = GENERIC_CHAT_SIGNALS;
+  const s = GENERIC_CHAT_SIGNALS;
 
-  // Check iframes
   for (const iframe of document.querySelectorAll("iframe")) {
-    const src = (iframe.src || "").toLowerCase();
-    const title = (iframe.title || "").toLowerCase();
-    const id = (iframe.id || "").toLowerCase();
-    const combined = src + " " + title + " " + id;
-    if (signals.iframePatterns.some(p => combined.includes(p))) {
-      return buildGenericPlatform("iframe", iframe);
-    }
+    const combined = [(iframe.src||""), (iframe.title||""), (iframe.id||""), (iframe.name||""), (iframe.className||"")].join(" ").toLowerCase();
+    if (s.iframePatterns.some(p => combined.includes(p))) return buildGenericPlatform("iframe", iframe);
   }
 
-  // Check containers by id/class
-  const allEls = document.querySelectorAll("div, section, aside, article");
-  for (const el of allEls) {
-    const id = (el.id || "").toLowerCase();
-    const cls = (el.className || "").toLowerCase();
-    const combined = id + " " + cls;
-    if (signals.containerPatterns.some(p => combined.includes(p))) {
-      // Make sure it has an input inside it
+  // Containers with chat-like id/class that contain an input
+  for (const el of document.querySelectorAll("div,section,aside")) {
+    const combined = [(el.id||""), (el.className||"")].join(" ").toLowerCase();
+    if (s.containerPatterns.some(p => combined.includes(p))) {
       const input = el.querySelector("textarea, input[type='text'], div[contenteditable='true']");
-      if (input) return buildGenericPlatform("container", el);
+      if (input && isVisible(input)) return buildGenericPlatform("container", el);
     }
   }
 
-  // Check for any input with chat-like placeholder
-  const inputs = document.querySelectorAll("textarea, input[type='text'], div[contenteditable='true']");
-  for (const input of inputs) {
-    const placeholder = (input.placeholder || input.getAttribute("data-placeholder") || "").toLowerCase();
-    if (signals.inputPlaceholderPatterns.some(p => placeholder.includes(p))) {
+  // Any visible input with a chat-like placeholder
+  for (const input of document.querySelectorAll("textarea, input[type='text'], div[contenteditable='true']")) {
+    const ph = (input.placeholder || input.getAttribute("data-placeholder") || "").toLowerCase();
+    if (isVisible(input) && s.inputPlaceholderPatterns.some(p => ph.includes(p))) {
       return buildGenericPlatform("input", input);
     }
   }
@@ -93,14 +106,10 @@ function detectGenericChat() {
   return null;
 }
 
-function buildGenericPlatform(detectionMethod, anchorEl) {
+function buildGenericPlatform(method, anchor) {
   return {
-    key: "generic",
-    name: "Chat Widget",
-    detectionMethod,
-    anchorEl,
+    key: "generic", name: "Chat Widget", detectionMethod: method, anchorEl: anchor,
     chatButtonSelectors: [],
-    // Generic input selectors cast a wide net
     inputSelectors: [
       "textarea",
       "input[type='text'][placeholder]",
@@ -110,7 +119,6 @@ function buildGenericPlatform(detectionMethod, anchorEl) {
     sendButtonSelectors: [
       "button[type='submit']",
       "button[aria-label*='send' i]",
-      "button[aria-label*='Send' i]",
       "button[title*='send' i]",
       "button[class*='send' i]",
       "button[data-testid*='send' i]",
@@ -119,7 +127,7 @@ function buildGenericPlatform(detectionMethod, anchorEl) {
   };
 }
 
-// ─── Input / send button finders ─────────────────────────────────────────────
+// ─── Input / send helpers ─────────────────────────────────────────────────────
 
 function findInput(platform) {
   for (const sel of platform.inputSelectors) {
@@ -128,7 +136,7 @@ function findInput(platform) {
       if (el && isVisible(el)) return el;
     } catch {}
   }
-  // Search inside iframes
+  // Search inside same-origin iframes
   for (const iframe of document.querySelectorAll("iframe")) {
     try {
       const doc = iframe.contentDocument || iframe.contentWindow?.document;
@@ -163,62 +171,100 @@ function findSendButton(platform) {
 }
 
 function isVisible(el) {
+  if (!el) return false;
   const rect = el.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0;
 }
 
+// ─── Try to open the chat widget ──────────────────────────────────────────────
+
+async function tryOpenWidget(platform) {
+  // Click known launch buttons
+  for (const sel of (platform.chatButtonSelectors || [])) {
+    try {
+      const btn = document.querySelector(sel);
+      if (btn) { btn.click(); await delay(1500); return; }
+    } catch {}
+  }
+
+  // Generic: look for any visible button with chat-like text/label
+  const buttons = document.querySelectorAll("button, a[role='button'], div[role='button']");
+  for (const btn of buttons) {
+    const text  = (btn.textContent || "").toLowerCase().trim();
+    const label = (btn.getAttribute("aria-label") || "").toLowerCase();
+    const combined = text + " " + label;
+    if (isVisible(btn) && GENERIC_CHAT_SIGNALS.buttonPatterns.some(p => combined.includes(p))) {
+      btn.click();
+      await delay(2000);
+      return;
+    }
+  }
+}
+
 // ─── Typing simulation ────────────────────────────────────────────────────────
 
-function humanDelay(min = 800, max = 2200) {
-  return new Promise(r => setTimeout(r, min + Math.random() * (max - min)));
+function delay(min, max) {
+  const ms = max ? min + Math.random() * (max - min) : min;
+  return new Promise(r => setTimeout(r, ms));
 }
 
 async function typeMessage(inputEl, text) {
   inputEl.focus();
 
-  if (inputEl.tagName === "INPUT" || inputEl.tagName === "TEXTAREA") {
-    // Use native value setter to trigger React/Vue synthetic events
-    const nativeSetter =
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value") ||
-      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
-    if (nativeSetter?.set) {
-      nativeSetter.set.call(inputEl, "");
-      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-    } else {
-      inputEl.value = "";
-    }
+  const isEditable = inputEl.tagName === "INPUT" || inputEl.tagName === "TEXTAREA";
+  const nativeSetter = isEditable
+    ? (Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,  "value") ||
+       Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,"value"))
+    : null;
+
+  // Clear
+  if (nativeSetter?.set) {
+    nativeSetter.set.call(inputEl, "");
+  } else if (isEditable) {
+    inputEl.value = "";
   } else {
     inputEl.textContent = "";
-    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
   }
+  inputEl.dispatchEvent(new Event("input", { bubbles: true }));
 
+  // Type char by char
   for (const char of text) {
-    if (inputEl.tagName === "INPUT" || inputEl.tagName === "TEXTAREA") {
-      const nativeSetter =
-        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value") ||
-        Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value");
-      if (nativeSetter?.set) {
-        nativeSetter.set.call(inputEl, inputEl.value + char);
-      } else {
-        inputEl.value += char;
-      }
+    if (nativeSetter?.set) {
+      nativeSetter.set.call(inputEl, inputEl.value + char);
+    } else if (isEditable) {
+      inputEl.value += char;
     } else {
       inputEl.textContent += char;
     }
-    inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+    inputEl.dispatchEvent(new Event("input",   { bubbles: true }));
     inputEl.dispatchEvent(new KeyboardEvent("keydown", { key: char, bubbles: true }));
     inputEl.dispatchEvent(new KeyboardEvent("keyup",   { key: char, bubbles: true }));
-    await new Promise(r => setTimeout(r, 40 + Math.random() * 80));
+    await delay(40 + Math.random() * 80);
   }
 }
 
 async function sendMessage(platform, text) {
-  const input = findInput(platform);
-  if (!input) { notifyBackground("NO_INPUT_FOUND"); return false; }
+  let input = findInput(platform);
 
-  await humanDelay(600, 1400);
+  // If input not found, retry with backoff (widget may still be opening)
+  if (!input) {
+    if (inputRetries < MAX_INPUT_RETRIES) {
+      inputRetries++;
+      notifyBackground("WAITING_FOR_INPUT", { attempt: inputRetries, max: MAX_INPUT_RETRIES });
+      return false; // will retry on next interval tick
+    } else {
+      // Out of retries — broadcast to iframes (cross-origin fallback)
+      await broadcastToIframes();
+      stopBypass();
+      notifyBackground("NO_INPUT_FOUND");
+      return false;
+    }
+  }
+
+  inputRetries = 0; // found it — reset counter
+  await delay(600, 1400);
   await typeMessage(input, text);
-  await humanDelay(400, 900);
+  await delay(400, 900);
 
   const sendBtn = findSendButton(platform);
   if (sendBtn) {
@@ -230,17 +276,24 @@ async function sendMessage(platform, text) {
   return true;
 }
 
+// Broadcast activation into all iframes (handles cross-origin chat windows
+// where we can't reach the DOM directly but the content script runs inside them)
+async function broadcastToIframes() {
+  await chrome.runtime.sendMessage({
+    type: "BROADCAST_TO_FRAMES",
+    strategyIndex: currentStrategyIndex,
+    messageIndex:  currentMessageIndex,
+  });
+}
+
 // ─── Transfer detection ───────────────────────────────────────────────────────
 
 function checkForTransfer(platform) {
-  const pageText = document.body?.innerText?.toLowerCase() || "";
-  for (const phrase of platform.transferDetectionPhrases) {
-    if (pageText.includes(phrase.toLowerCase())) return true;
-  }
-  return false;
+  const text = document.body?.innerText?.toLowerCase() || "";
+  return platform.transferDetectionPhrases.some(p => text.includes(p.toLowerCase()));
 }
 
-// ─── Bypass loop ──────────────────────────────────────────────────────────────
+// ─── Main bypass loop ─────────────────────────────────────────────────────────
 
 async function runNextMessage() {
   if (!bypassActive || transferDetected) return;
@@ -271,7 +324,7 @@ async function runNextMessage() {
   }
 }
 
-function startBypass() {
+async function startBypass() {
   detectedPlatform = detectPlatform();
 
   if (!detectedPlatform) {
@@ -282,18 +335,16 @@ function startBypass() {
   bypassActive = true;
   currentStrategyIndex = 0;
   currentMessageIndex  = 0;
+  inputRetries         = 0;
   transferDetected     = false;
 
   notifyBackground("BYPASS_STARTED", { platform: detectedPlatform.name });
 
-  // Try to open the widget if it's a known launch button
-  const launchSel = detectedPlatform.chatButtonSelectors?.[0];
-  if (launchSel) {
-    const btn = document.querySelector(launchSel);
-    if (btn?.tagName === "BUTTON") btn.click();
-  }
+  // Try to open the chat widget and wait for it to render
+  await tryOpenWidget(detectedPlatform);
+  await delay(1500); // let the widget animate open
 
-  pollInterval = setInterval(() => { runNextMessage(); }, 4000 + Math.random() * 3000);
+  pollInterval = setInterval(runNextMessage, 4000 + Math.random() * 3000);
 }
 
 function stopBypass() {
@@ -304,43 +355,32 @@ function stopBypass() {
 // ─── Contact finder ───────────────────────────────────────────────────────────
 
 function findContactInfo() {
-  const results = {
-    links: [],
-    phones: [],
-    emails: [],
-  };
-
+  const results = { links: [], phones: [], emails: [], suggestedPaths: [] };
   const seen = new Set();
 
-  // 1. Scan all links on the page
-  const anchors = document.querySelectorAll("a[href]");
-  for (const a of anchors) {
+  for (const a of document.querySelectorAll("a[href]")) {
     const text = (a.textContent || "").trim().toLowerCase();
     const href = (a.href || "").toLowerCase();
-    const isContact = CONTACT_LINK_KEYWORDS.some(k => text.includes(k) || href.includes(k));
-    if (isContact && a.href && !seen.has(a.href)) {
+    if (CONTACT_LINK_KEYWORDS.some(k => text.includes(k) || href.includes(k)) && !seen.has(a.href)) {
       seen.add(a.href);
       results.links.push({ label: a.textContent.trim() || a.href, url: a.href });
     }
   }
 
-  // 2. Scan page text for phone numbers
   const bodyText = document.body?.innerText || "";
-  const phoneMatches = bodyText.match(/(\+?[\d\s\-().]{7,}[\d])/g) || [];
-  for (const p of phoneMatches) {
+  const phones = bodyText.match(/(\+?[\d\s\-().]{7,}[\d])/g) || [];
+  for (const p of phones) {
     const cleaned = p.replace(/\s+/g, " ").trim();
-    const digits = cleaned.replace(/\D/g, "");
+    const digits  = cleaned.replace(/\D/g, "");
     if (digits.length >= 7 && digits.length <= 15 && !results.phones.includes(cleaned)) {
       results.phones.push(cleaned);
     }
   }
   results.phones = results.phones.slice(0, 5);
 
-  // 3. Scan for email addresses
-  const emailMatches = bodyText.match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g) || [];
-  results.emails = [...new Set(emailMatches)].slice(0, 5);
+  const emails = bodyText.match(/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g) || [];
+  results.emails = [...new Set(emails)].slice(0, 5);
 
-  // 4. Suggest known contact paths for this domain
   const origin = window.location.origin;
   results.suggestedPaths = CONTACT_PAGE_PATHS.map(p => ({ label: p, url: origin + p }));
 

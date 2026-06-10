@@ -1,12 +1,20 @@
-// Service worker — relays events between content script and popup,
-// manages the bypass database, and handles notifications.
-
 const BYPASS_DB_KEY = "bypassDatabase";
 
-// Listen for events from content scripts
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === "CONTENT_EVENT") {
     handleContentEvent(message, sender);
+  }
+  // Top-frame content script asks background to broadcast into all frames of the tab
+  if (message.type === "BROADCAST_TO_FRAMES") {
+    const tabId = sender.tab?.id;
+    if (tabId) {
+      chrome.tabs.sendMessage(tabId, {
+        type: "IFRAME_ACTIVATE",
+        strategyIndex: message.strategyIndex,
+        messageIndex:  message.messageIndex,
+      }, { frameId: undefined }); // undefined = all frames
+    }
+    sendResponse({ ok: true });
   }
   return true;
 });
@@ -17,15 +25,19 @@ async function handleContentEvent(message, sender) {
 
   switch (event) {
     case "BYPASS_STARTED":
-      updateBadge(tabId, "...", "#f59e0b");
+      updateBadge(tabId, "▶", "#f59e0b");
       notifyPopup(tabId, { event: "BYPASS_STARTED", platform: data.platform });
+      break;
+
+    case "WAITING_FOR_INPUT":
+      updateBadge(tabId, `${data.attempt}/${data.max}`, "#f59e0b");
+      notifyPopup(tabId, { event: "WAITING_FOR_INPUT", attempt: data.attempt, max: data.max });
       break;
 
     case "TRANSFER_DETECTED":
       updateBadge(tabId, "✓", "#22c55e");
       notifyPopup(tabId, { event: "TRANSFER_DETECTED" });
       await logSuccess(url, data);
-      // Fire a browser notification so user knows to come back
       chrome.notifications?.create(`transfer_${tabId}`, {
         type: "basic",
         iconUrl: "icons/icon48.png",
@@ -41,7 +53,7 @@ async function handleContentEvent(message, sender) {
       break;
 
     case "NO_INPUT_FOUND":
-      updateBadge(tabId, "!", "#f59e0b");
+      updateBadge(tabId, "!", "#ef4444");
       notifyPopup(tabId, { event: "NO_INPUT_FOUND" });
       break;
 
@@ -59,7 +71,6 @@ function updateBadge(tabId, text, color) {
 }
 
 function notifyPopup(tabId, payload) {
-  // Store latest status so popup can read it on open
   chrome.storage.session.set({ [`status_${tabId}`]: payload });
 }
 
@@ -74,23 +85,17 @@ async function logSuccess(url, data) {
 }
 
 function extractDomain(url) {
-  try {
-    return new URL(url).hostname.replace("www.", "");
-  } catch {
-    return url;
-  }
+  try { return new URL(url).hostname.replace("www.", ""); } catch { return url; }
 }
 
 async function getDb() {
-  return new Promise((resolve) => {
-    chrome.storage.local.get(BYPASS_DB_KEY, (result) => {
-      resolve(result[BYPASS_DB_KEY] || {});
-    });
+  return new Promise(resolve => {
+    chrome.storage.local.get(BYPASS_DB_KEY, r => resolve(r[BYPASS_DB_KEY] || {}));
   });
 }
 
 async function saveDb(db) {
-  return new Promise((resolve) => {
+  return new Promise(resolve => {
     chrome.storage.local.set({ [BYPASS_DB_KEY]: db }, resolve);
   });
 }
