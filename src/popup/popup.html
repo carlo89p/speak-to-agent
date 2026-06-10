@@ -25,20 +25,26 @@
       <span id="platformName"></span>
     </div>
 
-    <button class="bypass-btn" id="bypassBtn">
-      <span id="btnLabel">Bypass Chatbot</span>
-    </button>
-
-    <button class="stop-btn" id="stopBtn" style="display:none">
-      Stop
-    </button>
+    <button class="bypass-btn" id="bypassBtn">Bypass Chatbot</button>
+    <button class="stop-btn"   id="stopBtn" style="display:none">Stop</button>
 
     <div class="info-row" id="infoRow" style="display:none">
       <span id="infoText"></span>
     </div>
 
+    <div class="divider"></div>
+
+    <button class="contact-btn" id="contactBtn">🔍 Find Contact Details</button>
+
+    <div class="contact-results" id="contactResults" style="display:none">
+      <div id="contactLinks"></div>
+      <div id="contactPhones"></div>
+      <div id="contactEmails"></div>
+      <div id="contactPaths"></div>
+    </div>
+
     <footer>
-      <a href="#" id="statsLink">Stats</a>
+      <span class="footer-note">Runs entirely on your device</span>
     </footer>
   </div>
   <script src="popup.js" type="module"></script>
