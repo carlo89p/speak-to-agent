@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Speak to Agent</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="logo">
+        <span class="logo-icon">📞</span>
+        <span class="logo-text">Speak to Agent</span>
+      </div>
+      <div class="tagline">Skip the bot. Get the human.</div>
+    </header>
+
+    <div class="status-card" id="statusCard">
+      <div class="status-dot" id="statusDot"></div>
+      <div class="status-text" id="statusText">Ready to scan</div>
+    </div>
+
+    <div class="platform-badge" id="platformBadge" style="display:none">
+      <span id="platformName"></span>
+    </div>
+
+    <button class="bypass-btn" id="bypassBtn">
+      <span id="btnLabel">Bypass Chatbot</span>
+    </button>
+
+    <button class="stop-btn" id="stopBtn" style="display:none">
+      Stop
+    </button>
+
+    <div class="info-row" id="infoRow" style="display:none">
+      <span id="infoText"></span>
+    </div>
+
+    <footer>
+      <a href="#" id="statsLink">Stats</a>
+    </footer>
+  </div>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>
